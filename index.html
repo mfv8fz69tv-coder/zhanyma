@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Синие розы — Дильназ</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #050505;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      touch-action: manipulation;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .controls {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+    }
+    button {
+      background: rgba(20, 26, 42, 0.72);
+      color: #dce6ff;
+      border: 1px solid rgba(110, 150, 255, 0.35);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 13px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    button:active { transform: scale(0.97); }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <button id="toggleBtn" type="button">Пауза</button>
+    <button id="restartBtn" type="button">Повтор</button>
+  </div>
+  <canvas id="scene"></canvas>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const restartBtn = document.getElementById("restartBtn");
+
+    const INTRO_SECONDS = 4.0;
+    const LOOP_SECONDS = 11.0;
+
+    const TULIPS = [
+      [0.05, -1.05], [-1.00, -0.85], [0.98, -0.72],
+      [-1.60, -0.15], [1.55, -0.15], [-0.52, -0.20],
+      [0.55, -0.15], [-1.12, 0.62], [1.08, 0.66],
+      [0.08, 0.62], [-0.45, 1.25], [0.62, 1.30]
+    ];
+
+    const ORBIT_WORDS = Array.from({ length: 8 }, (_, i) => ({
+      text: "люблю",
+      angleOffset: (Math.PI * 2 * i) / 8,
+      radiusX: 1.95 + (i % 2) * 0.25,
+      radiusZ: 1.15 + (i % 3) * 0.14,
+      yOffset: -0.55 + ((i % 3) - 1) * 0.42,
+      speed: 0.42,
+      phase: i * 0.8
+    }));
+
+    function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+    function smoothstep(lo, hi, x) {
+      const t = clamp01((x - lo) / (hi - lo));
+      return t * t * (3 - 2 * t);
+    }
+    function seededRandom(seed) {
+      let s = seed >>> 0;
+      return () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+    }
+
+    const rand = seededRandom(7);
+    const roses = TULIPS.map(([x, z], i) => ({
+      x,
+      z,
+      baseY: 1.55 - 0.24 * x * x - 0.62 * z,
+      scale: 0.88 + rand() * 0.24,
+      phase: rand() * Math.PI * 2,
+      delay: i / (TULIPS.length - 1),
+      rot: rand() * Math.PI * 2
+    }));
+
+    const petals = Array.from({ length: 48 }, (_, i) => ({
+      x: (rand() * 2 - 1) * 0.92,
+      y: rand(),
+      speed: 0.045 + rand() * 0.055,
+      size: 5 + rand() * 8,
+      drift: rand() * Math.PI * 2,
+      spin: (rand() - 0.5) * 2.4,
+      alpha: 0.35 + rand() * 0.55,
+      hue: i % 3 === 0 ? "#6a9eff" : "#2248a8"
+    }));
+
+    const dust = Array.from({ length: 45 }, () => ({
+      x: rand(),
+      y: rand(),
+      speed: 0.02 + rand() * 0.04,
+      r: 1 + rand() * 2.2,
+      phase: rand() * Math.PI * 2
+    }));
+
+    let dpr = 1, viewW = 0, viewH = 0;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    let startTime = performance.now();
+    let elapsed = 0;
+    let paused = false;
+
+    toggleBtn.addEventListener("click", () => {
+      paused = !paused;
+      toggleBtn.textContent = paused ? "Пуск" : "Пауза";
+      if (!paused) startTime = performance.now() - elapsed * 1000;
+    });
+    restartBtn.addEventListener("click", () => {
+      elapsed = 0;
+      startTime = performance.now();
+    });
+
+    function drawRays(t, phase) {
+      const glow = 0.16 * smoothstep(0.15, 0.95, t);
+      const grad = ctx.createRadialGradient(
+        viewW * 0.18, viewH * 0.12, 10,
+        viewW * 0.35, viewH * 0.35, Math.max(viewW, viewH) * 0.95
+      );
+      grad.addColorStop(0, `rgba(255, 198, 132, ${glow * 1.4})`);
+      grad.addColorStop(0.45, `rgba(60, 105, 210, ${glow * 0.45})`);
+      grad.addColorStop(1, "rgba(5, 5, 5, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      ctx.save();
+      ctx.translate(viewW * 0.15, viewH * 0.08);
+      for (let i = 0; i < 6; i++) {
+        const angle = 0.35 + i * 0.14 + Math.sin(phase * 0.5 + i) * 0.03;
+        ctx.rotate(angle);
+        const ray = ctx.createLinearGradient(0, 0, 0, viewH * 0.9);
+        ray.addColorStop(0, `rgba(255, 210, 150, ${glow * 0.35})`);
+        ray.addColorStop(1, "rgba(255, 210, 150, 0)");
+        ctx.fillStyle = ray;
+        ctx.fillRect(-18, 0, 36, viewH * 0.9);
+        ctx.rotate(-angle);
+      }
+      ctx.restore();
+    }
+
+    function drawWrapper(cx, cy, unit, paperProg, sway) {
+      const p = smoothstep(0, 1, paperProg);
+      if (p <= 0.01) return;
+      ctx.save();
+      ctx.translate(cx + sway * 10, cy);
+      const spread = (0.35 + 0.65 * p) * unit;
+
+      ctx.beginPath();
+      ctx.moveTo(-2.3 * spread, -1.2 * unit);
+      ctx.lineTo(-0.35 * spread, 3.3 * unit);
+      ctx.lineTo(0.35 * spread, 3.3 * unit);
+      ctx.lineTo(2.3 * spread, -1.2 * unit);
+      ctx.quadraticCurveTo(0, -0.3 * unit, -2.3 * spread, -1.2 * unit);
+      ctx.closePath();
+      const wrapGrad = ctx.createLinearGradient(-2.2 * spread, -1.2 * unit, 2.2 * spread, 3.3 * unit);
+      wrapGrad.addColorStop(0, "#24262c");
+      wrapGrad.addColorStop(0.5, "#0b0c10");
+      wrapGrad.addColorStop(1, "#1b1d24");
+      ctx.fillStyle = wrapGrad;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(95, 115, 160, 0.25)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawRibbon(cx, cy, unit, ribbonProg, sway) {
+      const p = smoothstep(0, 1, ribbonProg);
+      if (p <= 0.01) return;
+      const y = cy + 1.55 * unit;
+      const x = cx + sway * 12;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(p, p);
+
+      ctx.strokeStyle = "#2355be";
+      ctx.lineWidth = Math.max(4, 0.16 * unit);
+      ctx.lineCap = "round";
+      for (const dir of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(dir * 0.12 * unit, 0.05 * unit);
+        ctx.bezierCurveTo(
+          dir * 0.55 * unit, 0.8 * unit,
+          dir * 0.45 * unit, 1.5 * unit,
+          dir * 1.05 * unit, 2.2 * unit
+        );
+        ctx.stroke();
+      }
+
+      const grad = ctx.createLinearGradient(-1.2 * unit, 0, 1.2 * unit, 0);
+      grad.addColorStop(0, "#05144b");
+      grad.addColorStop(0.5, "#3a78e8");
+      grad.addColorStop(1, "#05144b");
+      ctx.fillStyle = grad;
+      for (const dir of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(dir * 1.15 * unit, -0.75 * unit, dir * 1.45 * unit, 0.55 * unit, 0, 0.06 * unit);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = "#4b8cff";
+      ctx.beginPath();
+      ctx.ellipse(0, 0.02 * unit, 0.18 * unit, 0.14 * unit, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawRose(rose, cx, cy, unit, t, phase, yaw) {
+      const begin = 0.14 + rose.delay * 0.42;
+      const grow = smoothstep(begin, begin + 0.34, t);
+      if (grow <= 0.01) return;
+
+      const bloomBase = smoothstep(0.52 + rose.delay * 0.22, 1.0, t);
+      const breath = 1 - 0.08 * (0.5 - 0.5 * Math.cos(phase + rose.phase * 0.3));
+      const bloom = bloomBase * breath;
+
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+      const rx = rose.x * cosY - rose.z * sinY;
+      const rz = rose.x * sinY + rose.z * cosY;
+      const depthScale = 1 / (1 - rz * 0.08);
+
+      const px = cx + rx * unit * 0.88;
+      const py = cy - (rose.baseY + 0.65) * unit * 0.72 + (1 - grow) * unit * 2.2;
+      const sway = Math.sin(phase * 1.4 + rose.phase) * 4 * grow;
+      const r = rose.scale * unit * 0.42 * depthScale * (0.45 + 0.55 * grow);
+
+      ctx.save();
+      ctx.strokeStyle = "#234b2d";
+      ctx.lineWidth = Math.max(2, unit * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(cx + rx * unit * 0.16, cy + 1.45 * unit);
+      ctx.quadraticCurveTo(cx + rx * unit * 0.55, cy + 0.2 * unit, px + sway, py + r * 0.4);
+      ctx.stroke();
+      ctx.restore();
+
+      const layers = [
+        { count: 8, radius: 0.96, color: "#0b1e72", stroke: "#1c3fb8" },
+        { count: 7, radius: 0.74, color: "#143091", stroke: "#3b6ce0" },
+        { count: 6, radius: 0.50, color: "#2149b8", stroke: "#6a9eff" },
+        { count: 5, radius: 0.28, color: "#3d6fd6", stroke: "#9ec2ff" }
+      ];
+
+      ctx.save();
+      ctx.translate(px + sway, py);
+      ctx.globalAlpha = clamp01(grow * 1.2);
+
+      layers.forEach((layer, li) => {
+        const flare = 0.68 + 0.34 * bloom;
+        const rad = r * layer.radius * flare;
+        for (let p = 0; p < layer.count; p++) {
+          const ang = (Math.PI * 2 * p) / layer.count + rose.rot + li * 0.55 + bloom * 0.25;
+          ctx.save();
+          ctx.rotate(ang);
+          const grad = ctx.createRadialGradient(rad * 0.35, -rad * 0.15, rad * 0.1, 0, 0, rad * 0.95);
+          grad.addColorStop(0, layer.stroke);
+          grad.addColorStop(0.65, layer.color);
+          grad.addColorStop(1, "#050c41");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.ellipse(rad * 0.42, 0, rad * 0.52, rad * 0.34, 0.25, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(155, 195, 255, 0.28)";
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+
+      ctx.restore();
+      return { bloom, active: grow > 0.2 };
+    }
+
+    function drawOrbitingWords(cx, cy, unit, t, yaw, filterFront) {
+      const fade = smoothstep(0.35, 0.95, t);
+      if (fade <= 0.01) return;
+
+      const items = ORBIT_WORDS.map((w) => {
+        const ang = w.angleOffset + elapsed * w.speed + yaw * 0.5;
+        const ox = Math.cos(ang) * w.radiusX;
+        const oz = Math.sin(ang) * w.radiusZ;
+        const depth = (oz + w.radiusZ) / (w.radiusZ * 2); // 0 = сзади, 1 = спереди
+        const px = cx + ox * unit * 0.72;
+        const py = cy + w.yOffset * unit * 0.78 + Math.sin(ang * 2 + w.phase) * unit * 0.08;
+        return { ...w, oz, depth, px, py };
+      }).sort((a, b) => a.oz - b.oz);
+
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const fontSize = Math.max(13, Math.min(22, unit * 0.22));
+
+      for (const w of items) {
+        const isFront = w.oz >= 0;
+        if (isFront !== filterFront) continue;
+
+        const scale = 0.78 + w.depth * 0.36;
+        const alpha = (0.22 + w.depth * 0.72) * fade;
+        ctx.save();
+        ctx.translate(w.px, w.py);
+        ctx.scale(scale, scale);
+        ctx.font = `600 ${Math.round(fontSize)}px ui-monospace, monospace`;
+        ctx.shadowColor = "rgba(110, 165, 255, 0.65)";
+        ctx.shadowBlur = isFront ? 10 : 4;
+        ctx.fillStyle = isFront
+          ? `rgba(225, 238, 255, ${alpha})`
+          : `rgba(115, 150, 225, ${alpha * 0.75})`;
+        ctx.fillText(w.text, 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function drawPetalsAndDust(t, phase) {
+      const petalFade = smoothstep(0.25, 0.85, t);
+      for (const p of petals) {
+        const yNorm = (p.y + elapsed * p.speed) % 1;
+        const x = (p.x * 0.48 + 0.5 + Math.sin(phase + p.drift) * 0.04) * viewW;
+        const y = yNorm * viewH;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(p.drift + elapsed * p.spin);
+        ctx.globalAlpha = p.alpha * petalFade * Math.sin(Math.PI * yNorm);
+        ctx.fillStyle = p.hue;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.size * 0.65, p.size * 0.34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      for (const d of dust) {
+        const yNorm = (d.y - elapsed * d.speed + 10) % 1;
+        const x = (d.x + Math.sin(phase + d.phase) * 0.015) * viewW;
+        const y = yNorm * viewH;
+        const twinkle = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(phase * 2 + d.phase), 2);
+        ctx.fillStyle = `rgba(255, 214, 150, ${twinkle * 0.55 * smoothstep(0.2, 0.9, t)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawHud(bloomAvg, activeCount) {
+      const margin = Math.max(20, Math.min(44, viewW * 0.05));
+      const baseSize = Math.max(15, Math.min(24, viewW * 0.036));
+      const lineH = baseSize * 1.3;
+      const bottom = viewH - margin;
+
+      ctx.save();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+
+      ctx.fillStyle = "rgba(130, 140, 165, 0.85)";
+      ctx.font = `${Math.round(baseSize * 0.82)}px ui-monospace, monospace`;
+      ctx.fillText(`letters ${(activeCount * 1420).toLocaleString("ru-RU")}`, margin, bottom);
+
+      ctx.fillText(
+        `BLUE ROSES ${TULIPS.length}   BLOOM ${Math.round(bloomAvg * 100)}%`,
+        margin,
+        bottom - lineH
+      );
+
+      ctx.fillStyle = "rgba(225, 234, 255, 0.96)";
+      ctx.font = `600 ${Math.round(baseSize * 1.08)}px ui-monospace, monospace`;
+      ctx.fillText("Дильназ", margin, bottom - lineH * 2);
+      ctx.restore();
+    }
+
+    function frame(now) {
+      if (!paused) {
+        elapsed = (now - startTime) / 1000;
+      }
+      const t = Math.min(1, elapsed / INTRO_SECONDS);
+      const phase = (Math.PI * 2 * (elapsed - INTRO_SECONDS)) / LOOP_SECONDS;
+      const yaw = Math.sin(phase) * (23 * Math.PI / 180);
+
+      ctx.fillStyle = "#050505";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      drawRays(t, phase);
+
+      const unit = Math.min(viewW * 0.21, viewH * 0.13);
+      const cx = viewW * 0.5;
+      const cy = viewH * 0.47;
+
+      drawWrapper(cx, cy, unit, t / 0.42, Math.sin(phase) * 0.6);
+      drawOrbitingWords(cx, cy, unit, t, yaw, false);
+
+      const ordered = [...roses].sort((a, b) => {
+        const za = -a.x * Math.sin(yaw) + a.z * Math.cos(yaw);
+        const zb = -b.x * Math.sin(yaw) + b.z * Math.cos(yaw);
+        return za - zb;
+      });
+
+      let bloomSum = 0, activeCount = 0;
+      for (const rose of ordered) {
+        const info = drawRose(rose, cx, cy, unit, t, phase, yaw);
+        if (info) {
+          bloomSum += info.bloom;
+          if (info.active) activeCount++;
+        }
+      }
+
+      drawOrbitingWords(cx, cy, unit, t, yaw, true);
+      drawRibbon(cx, cy, unit, (t - 0.55) / 0.45, Math.sin(phase) * 0.6);
+      drawPetalsAndDust(t, phase);
+      drawHud(bloomSum / roses.length, activeCount);
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
